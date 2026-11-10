@@ -160,8 +160,9 @@ args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --login_new|-login_new)
-      if [[ $# -lt 2 || -z "$2" ]]; then
+      if [[ $# -lt 2 || -z "$2" || ( "$2" == -* && "$2" != --list && "$2" != -list && "$2" != --help && "$2" != -help ) ]]; then
         echo "claude: --login_new requires a profile name, e.g. --login_new work" >&2
+        show_profiles >&2
         exit 1
       fi
       login_new="$2"

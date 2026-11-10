@@ -90,6 +90,10 @@ claude --login_new work
 # Later: reuses the saved login for "work" automatically.
 claude --login_new work
 
+# No name given: prints every registered profile (and whether it has a
+# saved login) instead of launching.
+claude --login_new
+
 # No flag: behaves exactly like the real claude, untouched.
 claude
 
