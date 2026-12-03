@@ -99,7 +99,39 @@ find_real_claude() {
   return 1
 }
 
-REAL_CLAUDE="$(find_real_claude)" || {
+# An npm global reinstall of @anthropic-ai/claude-code leaves the real
+# binary's symlink missing or dangling for several seconds. Instead of failing
+# on the first miss, retry the whole lookup (recorded path, PATH scan,
+# fallback globs) a few times so that transient gap is ridden out. Tunables
+# (garbage falls back to the defaults): CLAUDE_WRAPPER_FIND_ATTEMPTS = total
+# attempts (default 30, 1 = fail at once, no waiting line),
+# CLAUDE_WRAPPER_FIND_SLEEP_S = seconds between attempts (default 2). The
+# notice goes to stderr only; stdout stays clean for callers that parse it.
+find_real_claude_with_retry() {
+  local attempts="${CLAUDE_WRAPPER_FIND_ATTEMPTS:-30}"
+  local sleep_s="${CLAUDE_WRAPPER_FIND_SLEEP_S:-2}"
+  [[ "$attempts" =~ ^[0-9]+$ ]] && (( 10#$attempts >= 1 )) || attempts=30
+  [[ "$sleep_s" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] || sleep_s=2
+  attempts=$((10#$attempts))
+
+  local n=1 found
+  while true; do
+    if found="$(find_real_claude)"; then
+      echo "$found"
+      return 0
+    fi
+    if (( n >= attempts )); then
+      return 1
+    fi
+    if (( n == 1 )); then
+      echo "claude wrapper: real claude binary not found; waiting for it to reappear (up to $attempts attempts, ${sleep_s}s apart)" >&2
+    fi
+    sleep "$sleep_s"
+    n=$((n + 1))
+  done
+}
+
+REAL_CLAUDE="$(find_real_claude_with_retry)" || {
   echo "claude wrapper: could not find the real claude binary on PATH (besides this wrapper)" >&2
   exit 1
 }
@@ -117,8 +149,8 @@ show_profiles() {
     [[ -f "$d/.credentials.json" ]] && status="logged in"
     account=""
     if [[ -f "$d/.claude.json" ]]; then
-      email="$(grep -o '"emailAddress"[[:space:]]*:[[:space:]]*"[^"]*"' "$d/.claude.json" 2>/dev/null | head -1 | sed -E 's/.*:[[:space:]]*"(.*)"/\1/')"
-      display="$(grep -o '"displayName"[[:space:]]*:[[:space:]]*"[^"]*"' "$d/.claude.json" 2>/dev/null | head -1 | sed -E 's/.*:[[:space:]]*"(.*)"/\1/')"
+      email="$(grep -o '"emailAddress"[[:space:]]*:[[:space:]]*"[^"]*"' "$d/.claude.json" 2>/dev/null | head -1 | sed -E 's/.*:[[:space:]]*"(.*)"/\1/' || true)"
+      display="$(grep -o '"displayName"[[:space:]]*:[[:space:]]*"[^"]*"' "$d/.claude.json" 2>/dev/null | head -1 | sed -E 's/.*:[[:space:]]*"(.*)"/\1/' || true)"
       if [[ -n "$email" && -n "$display" ]]; then
         account="$email ($display)"
       elif [[ -n "$email" ]]; then
@@ -155,21 +187,66 @@ All other claude flags/subcommands pass through untouched.
 EOF
 }
 
+# Standard settings for a profile: copied to <profile>/settings.json only when
+# that file does not exist yet, so an existing settings.json is never touched.
+# Looked up next to the wrapper's real location (symlinks resolved):
+# install.sh puts it beside the installed wrapper as .claude-default-settings.json;
+# a repo checkout has it at share/default-settings.json. A missing template
+# never blocks the launch.
+find_default_settings() {
+  local self_dir
+  self_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+  local candidate
+  for candidate in "$self_dir/.claude-default-settings.json" "$self_dir/../share/default-settings.json"; do
+    if [[ -f "$candidate" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+seed_default_settings() {
+  local profile_dir="$1" template
+  [[ -e "$profile_dir/settings.json" ]] && return 0
+  if ! template="$(find_default_settings)"; then
+    echo "claude: no default settings template found; profile left without settings.json" >&2
+    return 0
+  fi
+  if cp "$template" "$profile_dir/settings.json" 2>/dev/null; then
+    chmod 644 "$profile_dir/settings.json" 2>/dev/null || true
+  else
+    echo "claude: could not seed $profile_dir/settings.json from $template" >&2
+  fi
+  return 0
+}
+
 login_new=""
 args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --login_new|-login_new)
-      if [[ $# -lt 2 || -z "$2" || ( "$2" == -* && "$2" != --list && "$2" != -list && "$2" != --help && "$2" != -help ) ]]; then
-        echo "claude: --login_new requires a profile name, e.g. --login_new work" >&2
-        show_profiles >&2
-        exit 1
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        # No profile name given: print the full profile list and exit.
+        show_profiles
+        exit 0
+      fi
+      if [[ "$2" == -* && "$2" != --list && "$2" != -list && "$2" != --help && "$2" != -help ]]; then
+        # A flag where the profile name should be (e.g. `--login_new
+        # --plugin-dir x`): never take it as a name, or a profile dir named
+        # after the flag gets created.
+        echo "claude: --login_new expects a profile name, got flag '$2' (usage: claude --login_new <profile> [claude args...])" >&2
+        exit 2
       fi
       login_new="$2"
       shift 2
       ;;
     --login_new=*|-login_new=*)
       login_new="${1#*=}"
+      if [[ -z "$login_new" ]]; then
+        echo "claude: --login_new= expects a profile name (usage: claude --login_new <profile> [claude args...])" >&2
+        exit 2
+      fi
       shift
       ;;
     *)
@@ -229,12 +306,17 @@ if [[ "$is_subcommand" == false ]]; then
 fi
 
 if [[ -n "$login_new" ]]; then
+  if [[ "$login_new" == -* ]]; then
+    echo "claude: invalid profile name '$login_new' (must not start with '-')" >&2
+    exit 2
+  fi
   if [[ ! "$login_new" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "claude: invalid profile name '$login_new' (use letters, numbers, ., _, -)" >&2
     exit 1
   fi
   profile_dir="$PROFILES_DIR/$login_new"
   mkdir -p "$profile_dir"
+  seed_default_settings "$profile_dir"
   if [[ ! -f "$profile_dir/.credentials.json" ]]; then
     echo "claude: profile '$login_new' has no saved login yet — run /login inside this session to sign in (only this profile is affected)." >&2
   fi

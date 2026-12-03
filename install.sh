@@ -23,6 +23,7 @@ TARGET_FILE="$INSTALL_DIR/claude"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   target="${2:-$HOME/.local/bin}/claude"
+  rm -f "$(dirname "$target")/.claude-default-settings.json"
   if [[ -f "$target" ]]; then
     rm -f "$target"
     echo "Removed $target"
@@ -59,6 +60,13 @@ rm -f "$TARGET_FILE"
 cp "$SOURCE_FILE" "$TARGET_FILE"
 chmod +x "$TARGET_FILE"
 echo "Installed wrapper to $TARGET_FILE"
+
+# Standard settings seeded into new --login_new profiles that have no
+# settings.json yet (bin/claude looks for it beside itself).
+if [[ -f "$SCRIPT_DIR/share/default-settings.json" ]]; then
+  cp "$SCRIPT_DIR/share/default-settings.json" "$INSTALL_DIR/.claude-default-settings.json"
+  echo "Installed profile settings template to $INSTALL_DIR/.claude-default-settings.json"
+fi
 
 is_our_wrapper() {
   # True if $1 is missing, not executable, or byte-identical to the wrapper

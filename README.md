@@ -143,6 +143,24 @@ own `.credentials.json`, so `/login` inside a `--login_new work` session only
 ever signs in that profile — every other terminal, including a plain
 `claude` with no flag, keeps using the shared default account untouched.
 
+### Standard profile settings
+
+When a profile has no `settings.json` yet, `--login_new` copies
+`share/default-settings.json` into it (installed beside the wrapper as
+`.claude-default-settings.json`). It holds only `modelSettings.<id>.autoCompactWindow:
+1000000` for the 1M-context models. An existing `settings.json` is never
+overwritten, and a missing template never blocks the launch. To add the same
+keys to profiles that already exist (each `settings.json` is backed up first,
+other keys are kept):
+
+```bash
+python3 tools/backfill_profile_settings.py --dry-run   # show the plan
+python3 tools/backfill_profile_settings.py             # apply
+```
+
+A flag in place of the profile name (`claude --login_new --plugin-dir x`) and
+names starting with `-` are rejected with exit code 2; no profile is created.
+
 ## Session defaults
 
 Every invocation (whether or not `--login_new` is used) gets these defaults
@@ -183,6 +201,52 @@ $env:CLAUDE_LOGIN_NEW_DEFAULT_PERMISSION_MODE = 'default'
 [Environment]::SetEnvironmentVariable('CLAUDE_LOGIN_NEW_DEFAULT_EFFORT', 'high', 'User')
 [Environment]::SetEnvironmentVariable('CLAUDE_LOGIN_NEW_DEFAULT_PERMISSION_MODE', 'default', 'User')
 ```
+
+## agy (Google Antigravity CLI) and codex (OpenAI Codex CLI)
+
+Same `--login_new <profile>` flag, same `--list` / `--help` / no-name-lists
+behavior, same "env var is only passed to the one child process" guarantee.
+Linux/macOS (bash) only for now; there are no `.ps1`/`.cmd` ports.
+
+| CLI | Isolation lever | Profile dir (override env var) | Login-state file checked by `--list` |
+| --- | --- | --- | --- |
+| `claude` | `CLAUDE_CONFIG_DIR` | `~/.claude-profiles/<name>/` (`CLAUDE_LOGIN_NEW_PROFILES_DIR`) | `.credentials.json` |
+| `codex` | `CODEX_HOME` | `~/.codex-profiles/<name>/` (`CODEX_LOGIN_NEW_PROFILES_DIR`) | `auth.json` |
+| `agy` | `HOME` (agy keeps everything in `$HOME/.gemini/`) | `~/.agy-profiles/<name>/` (`AGY_LOGIN_NEW_PROFILES_DIR`), used as that run's `$HOME` | `.gemini/antigravity-cli/antigravity-oauth-token` |
+
+These wrappers add no session defaults (no `--model` etc.) and pass every
+other argument through unchanged.
+
+Install (the real `agy` is usually a plain file at `~/.local/bin/agy`, so the
+installer refuses to overwrite it; use a directory earlier on PATH):
+
+```sh
+mkdir -p ~/bin-wrappers && ./install-extra.sh all ~/bin-wrappers   # agy + codex (or name one)
+export PATH="$HOME/bin-wrappers:$PATH"          # add to your shell rc
+./install-extra.sh --uninstall all [dir]
+```
+
+Usage:
+
+```sh
+codex --login_new work         # first time: run `codex login` (or `codex login --device-auth`) inside
+codex --login_new work         # later: reuses the saved login
+agy --login_new iulia          # first time: complete the Google sign-in in the TUI
+agy --login_new iulia models   # free sign-in check (no model call)
+agy --login_new --list
+```
+
+Caveats:
+- `agy` isolation overrides `HOME`, so anything the agent spawns (git, ssh,
+  npm) would see an empty `$HOME`. To soften this, on each launch the wrapper
+  symlinks `~/.gitconfig` and `~/.ssh` from the real home into the profile
+  when they exist there and the profile has none (symlink only; nothing is
+  copied or overwritten). Other dotfiles (e.g. `~/.npmrc`) are not linked.
+  `ANTIGRAVITY_EXECUTABLE_DATA_DIR` was tried and does NOT relocate the login.
+- `codex` requires `CODEX_HOME` to exist; the wrapper creates it.
+- Both `--login_new` wrappers refuse names outside `[A-Za-z0-9._-]`.
+
+Tests (offline, fake binaries, no network): `bash tests/test_wrappers.sh`.
 
 ## Limitations
 
