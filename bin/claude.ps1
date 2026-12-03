@@ -165,12 +165,24 @@ while ($i -lt $rawArgs.Count) {
             [Console]::Error.WriteLine('claude: --login_new requires a profile name, e.g. --login_new work')
             exit 1
         }
-        $loginNew = $rawArgs[$i + 1]
+        $next = $rawArgs[$i + 1]
+        if ($next.StartsWith('-') -and @('--list','-list','--help','-help') -notcontains $next) {
+            # A flag where the profile name should be (e.g. `--login_new
+            # --plugin-dir x`): never take it as a name, or a profile dir
+            # named after the flag gets created.
+            [Console]::Error.WriteLine("claude: --login_new expects a profile name, got flag '$next' (usage: claude --login_new <profile> [claude args...])")
+            exit 2
+        }
+        $loginNew = $next
         $i += 2
         continue
     }
     if ($a -like '--login_new=*' -or $a -like '-login_new=*') {
         $loginNew = $a.Substring($a.IndexOf('=') + 1)
+        if ([string]::IsNullOrEmpty($loginNew)) {
+            [Console]::Error.WriteLine('claude: --login_new= expects a profile name (usage: claude --login_new <profile> [claude args...])')
+            exit 2
+        }
         $i += 1
         continue
     }
@@ -222,12 +234,34 @@ if (-not $isSubcommand) {
 }
 
 if ($loginNew) {
+    if ($loginNew.StartsWith('-')) {
+        [Console]::Error.WriteLine("claude: invalid profile name '$loginNew' (must not start with '-')")
+        exit 2
+    }
     if ($loginNew -notmatch '^[A-Za-z0-9._-]+$') {
         [Console]::Error.WriteLine("claude: invalid profile name '$loginNew' (use letters, numbers, ., _, -)")
         exit 1
     }
     $profileDir = Join-Path $ProfilesDir $loginNew
     New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
+
+    # Standard settings: copied to <profile>\settings.json only when it does
+    # not exist yet (an existing settings.json is never touched). Looked up
+    # beside this script (install: .claude-default-settings.json) or at
+    # share\default-settings.json in a repo checkout. Never blocks the launch.
+    $settingsFile = Join-Path $profileDir 'settings.json'
+    if (-not (Test-Path -LiteralPath $settingsFile)) {
+        $template = @(
+            (Join-Path $PSScriptRoot '.claude-default-settings.json'),
+            (Join-Path (Split-Path $PSScriptRoot -Parent) 'share\default-settings.json')
+        ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if ($template) {
+            try { Copy-Item -LiteralPath $template -Destination $settingsFile -ErrorAction Stop }
+            catch { [Console]::Error.WriteLine("claude: could not seed $settingsFile from $template") }
+        } else {
+            [Console]::Error.WriteLine('claude: no default settings template found; profile left without settings.json')
+        }
+    }
     $credentialsFile = Join-Path $profileDir '.credentials.json'
     if (-not (Test-Path -LiteralPath $credentialsFile)) {
         [Console]::Error.WriteLine("claude: profile '$loginNew' has no saved login yet -- run /login inside this session to sign in (only this profile is affected).")
